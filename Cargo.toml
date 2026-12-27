@@ -1,0 +1,57 @@
+[package]
+name = "cargo-ws-lsp"
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[dependencies]
+glob = "0.3.4"
+parking_lot = "0.13.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
+semver = "1.0.28"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "io-std", "sync", "time", "fs"] }
+toml_edit = "0.25.22"
+tower-lsp-server = "0.23.0"
+# For now we localize this here, will be moved to Root cargo.toml later
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+# "Accept flexible inputs": take &str, &[T], &Path, &T and Option<&T>
+# instead of &String, &Vec<T>, &PathBuf, &Box<T> and &Option<T>.
+ptr_arg = "deny"
+borrowed_box = "deny"
+ref_option = "deny"
+ref_option_ref = "deny"
+needless_pass_by_value = "warn"
+rc_buffer = "warn"
+
+# Imports: no glob imports (`use super::*` in test modules is still allowed).
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+
+# Errors and panics: prefer `expect` over `unwrap`, and give assertions messages.
+unwrap_used = "forbid"
+panic_in_result_fn = "warn"
+missing_assert_message = "warn"
+
+# API conventions
+should_implement_trait = "warn"
+wrong_self_convention = "warn"
+new_without_default = "warn"
+len_without_is_empty = "warn"
+derivable_impls = "warn"
+fn_params_excessive_bools = "warn"
+
+# Clone only for real copies, never in place of borrowing.
+redundant_clone = "warn"
+implicit_clone = "warn"
+
+# Unsafe blocks need a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "deny"
