@@ -9,184 +9,186 @@ pub struct KeyDoc {
     pub inheritable: bool,
 }
 
-const fn k(
-    key: &'static str,
-    doc: &'static str,
-    anchor: &'static str,
-    inheritable: bool,
-) -> KeyDoc {
-    KeyDoc {
-        key,
-        doc,
-        anchor,
-        inheritable,
+impl KeyDoc {
+    const fn new(
+        key: &'static str,
+        doc: &'static str,
+        anchor: &'static str,
+        inheritable: bool,
+    ) -> Self {
+        Self {
+            key,
+            doc,
+            anchor,
+            inheritable,
+        }
     }
 }
 
 pub const PACKAGE_KEYS: &[KeyDoc] = &[
-    k(
+    KeyDoc::new(
         "name",
         "The name of the package. Used as the crate name on crates.io and the default name of the library target.",
         "the-name-field",
         false,
     ),
-    k(
+    KeyDoc::new(
         "version",
         "The version of the package, in SemVer form (`MAJOR.MINOR.PATCH`). Defaults to `0.0.0` and is required to publish.",
         "the-version-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "authors",
         "The authors of the package (deprecated for new crates).",
         "the-authors-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "edition",
         "The Rust edition to compile with: `2015`, `2018`, `2021` or `2024`.",
         "the-edition-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "rust-version",
         "The minimum supported Rust version (MSRV), e.g. `\"1.80\"`.",
         "the-rust-version-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "description",
         "A short blurb about the package, shown on crates.io. Required to publish.",
         "the-description-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "documentation",
         "URL of the crate's documentation. Defaults to docs.rs.",
         "the-documentation-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "readme",
         "Path to the README file, or `false` to disable.",
         "the-readme-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "homepage",
         "URL of the package's homepage.",
         "the-homepage-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "repository",
         "URL of the package's source repository.",
         "the-repository-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "license",
         "SPDX 2.3 license expression, e.g. `\"MIT OR Apache-2.0\"`.",
         "the-license-and-license-file-fields",
         true,
     ),
-    k(
+    KeyDoc::new(
         "license-file",
         "Path to a file with a non-standard license.",
         "the-license-and-license-file-fields",
         true,
     ),
-    k(
+    KeyDoc::new(
         "keywords",
         "Up to five keywords for crates.io search.",
         "the-keywords-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "categories",
         "Up to five crates.io category slugs.",
         "the-categories-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "workspace",
         "Path to the workspace root, if it cannot be found by walking up the directory tree.",
         "the-workspace-field",
         false,
     ),
-    k(
+    KeyDoc::new(
         "build",
         "Path to the build script (default `build.rs`), or `false` to disable auto-detection.",
         "the-build-field",
         false,
     ),
-    k(
+    KeyDoc::new(
         "links",
         "Name of a native library this package links to. Only one package in the graph may link a given library.",
         "the-links-field",
         false,
     ),
-    k(
+    KeyDoc::new(
         "exclude",
         "Glob patterns of files to exclude when packaging.",
         "the-exclude-and-include-fields",
         true,
     ),
-    k(
+    KeyDoc::new(
         "include",
         "Glob patterns of files to include when packaging (overrides `exclude`).",
         "the-exclude-and-include-fields",
         true,
     ),
-    k(
+    KeyDoc::new(
         "publish",
         "`false` to prevent publishing, or a list of registries it may be published to.",
         "the-publish-field",
         true,
     ),
-    k(
+    KeyDoc::new(
         "metadata",
         "Extra configuration for external tools; ignored by cargo.",
         "the-metadata-table",
         false,
     ),
-    k(
+    KeyDoc::new(
         "default-run",
         "The binary target `cargo run` picks by default.",
         "the-default-run-field",
         false,
     ),
-    k(
+    KeyDoc::new(
         "autolib",
         "Disable automatic library target discovery.",
         "target-auto-discovery",
         false,
     ),
-    k(
+    KeyDoc::new(
         "autobins",
         "Disable automatic binary target discovery.",
         "target-auto-discovery",
         false,
     ),
-    k(
+    KeyDoc::new(
         "autoexamples",
         "Disable automatic example target discovery.",
         "target-auto-discovery",
         false,
     ),
-    k(
+    KeyDoc::new(
         "autotests",
         "Disable automatic test target discovery.",
         "target-auto-discovery",
         false,
     ),
-    k(
+    KeyDoc::new(
         "autobenches",
         "Disable automatic benchmark target discovery.",
         "target-auto-discovery",
         false,
     ),
-    k(
+    KeyDoc::new(
         "resolver",
         "The dependency resolver version: `\"1\"`, `\"2\"` or `\"3\"`.",
         "the-resolver-field",
@@ -195,68 +197,68 @@ pub const PACKAGE_KEYS: &[KeyDoc] = &[
 ];
 
 pub const DEP_KEYS: &[KeyDoc] = &[
-    k(
+    KeyDoc::new(
         "version",
         "SemVer requirement, e.g. `\"1.2\"` (= `^1.2`), `\"~1.2.3\"`, `\"=1.2.3\"`.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "features",
         "Features of the dependency to enable.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "default-features",
         "Set to `false` to disable the dependency's default features.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "optional",
         "Make the dependency optional; it becomes an implicit feature.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "workspace",
         "`true` to inherit this dependency from `[workspace.dependencies]`.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "path",
         "Path to a local crate.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "git",
         "URL of a git repository.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "branch",
         "Git branch to use.",
         "specifying-dependencies",
         false,
     ),
-    k("tag", "Git tag to use.", "specifying-dependencies", false),
-    k(
+    KeyDoc::new("tag", "Git tag to use.", "specifying-dependencies", false),
+    KeyDoc::new(
         "rev",
         "Git revision (commit hash or ref) to use.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "package",
         "The real crate name, when the dependency is renamed.",
         "specifying-dependencies",
         false,
     ),
-    k(
+    KeyDoc::new(
         "registry",
         "Name of an alternate registry (from `.cargo/config.toml`).",
         "specifying-dependencies",
@@ -265,112 +267,112 @@ pub const DEP_KEYS: &[KeyDoc] = &[
 ];
 
 pub const SECTIONS: &[KeyDoc] = &[
-    k(
+    KeyDoc::new(
         "package",
         "Defines a package.",
         "the-package-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "dependencies",
         "Package library dependencies.",
         "the-dependencies-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "dev-dependencies",
         "Dependencies for examples, tests, and benchmarks.",
         "the-dev-dependencies-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "build-dependencies",
         "Dependencies for build scripts.",
         "the-build-dependencies-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "target",
         "Platform-specific dependencies, e.g. `[target.'cfg(unix)'.dependencies]`.",
         "the-target-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "features",
         "Conditional compilation features.",
         "the-features-section",
         false,
     ),
-    k("lib", "Library target settings.", "the-lib-section", false),
-    k("bin", "Binary target settings.", "the-bin-section", false),
-    k(
+    KeyDoc::new("lib", "Library target settings.", "the-lib-section", false),
+    KeyDoc::new("bin", "Binary target settings.", "the-bin-section", false),
+    KeyDoc::new(
         "example",
         "Example target settings.",
         "the-example-section",
         false,
     ),
-    k("test", "Test target settings.", "the-test-section", false),
-    k(
+    KeyDoc::new("test", "Test target settings.", "the-test-section", false),
+    KeyDoc::new(
         "bench",
         "Benchmark target settings.",
         "the-bench-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "lints",
         "Configure linters for this package. `workspace = true` inherits `[workspace.lints]`.",
         "the-lints-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "badges",
         "Badges to display on a registry.",
         "the-badges-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "patch",
         "Override dependencies.",
         "the-patch-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "replace",
         "Override dependencies (deprecated).",
         "the-replace-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "profile",
         "Compiler settings and optimizations.",
         "the-profile-sections",
         false,
     ),
-    k(
+    KeyDoc::new(
         "workspace",
         "The workspace definition.",
         "the-workspace-section",
         false,
     ),
-    k(
+    KeyDoc::new(
         "workspace.package",
         "Keys members can inherit with `key.workspace = true`.",
         "the-package-table",
         false,
     ),
-    k(
+    KeyDoc::new(
         "workspace.dependencies",
         "Dependencies members can inherit with `name.workspace = true`.",
         "the-dependencies-table",
         false,
     ),
-    k(
+    KeyDoc::new(
         "workspace.lints",
         "Lints members can inherit with `[lints] workspace = true`.",
         "the-lints-table",
         false,
     ),
-    k(
+    KeyDoc::new(
         "workspace.metadata",
         "Extra configuration for external tools.",
         "the-metadata-table",
