@@ -35,15 +35,19 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn from_json(v: &serde_json::Value) -> Self {
-        let mut c = Self::default();
-        if let Some(b) = v.get("showUpToDate").and_then(|v| v.as_bool()) {
-            c.show_up_to_date = b;
+    pub fn from_json(value: &serde_json::Value) -> Self {
+        let mut cfg = Self::default();
+        if let Some(show_up_to_date) = value.get("showUpToDate").and_then(|val| val.as_bool()) {
+            cfg.show_up_to_date = show_up_to_date;
         }
-        if let Some(s) = v.get("workspaceDependencyStyle").and_then(|v| v.as_str()) {
-            c.inline_workspace_deps = s == "inline";
+        if let Some(workspace_dep_style) = value
+            .get("workspaceDependencyStyle")
+            .and_then(|val| val.as_str())
+        {
+            cfg.inline_workspace_deps = workspace_dep_style == "inline";
         }
-        c
+
+        cfg
     }
 }
 
@@ -118,11 +122,13 @@ impl Snapshot {
         if !dep.workspace {
             return Ok((dep, &self.file));
         }
+
         let root = self.root().ok_or(Problem::NoWorkspace)?;
         let target = root
             .manifest
             .workspace_dep(&dep.key)
             .ok_or(Problem::NotInWorkspace)?;
+
         Ok((target, root))
     }
 
@@ -132,15 +138,16 @@ impl Snapshot {
             .manifest
             .deps
             .iter()
-            .filter_map(|d| self.effective(d).ok())
-            .filter(|(d, _)| d.is_crates_io())
-            .map(|(d, _)| d.package.clone())
+            .filter_map(|dep| self.effective(dep).ok())
+            .filter(|(dep, _)| dep.is_crates_io())
+            .map(|(dep, _)| dep.package.clone())
             .collect()
     }
 
     fn hint_pos(&self, dep: &Dep) -> Position {
         let line = self.file.index.line_of(dep.anchor);
         let end = self.file.index.line_end(&self.file.text, line);
+
         self.file.index.position(&self.file.text, end, self.enc)
     }
 
@@ -148,26 +155,32 @@ impl Snapshot {
         let mut out = Vec::new();
         for dep in &self.file.manifest.deps {
             let pos = self.hint_pos(dep);
+
             if pos.line < range.start.line || pos.line > range.end.line {
                 continue;
             }
+
             let Ok((target, _)) = self.effective(dep) else {
                 continue;
             };
 
             let mut parts: Vec<String> = Vec::new();
             let mut tooltip: Vec<String> = Vec::new();
+
             if dep.workspace {
                 parts.push(format!("workspace {}", describe_source(target, false)));
             }
+
             if target.is_crates_io() {
                 let req = target.req.as_deref().unwrap_or("*");
+
                 match registry.peek(&target.package) {
                     Some(Lookup::Found(info)) => match info.status(req) {
                         Status::UpToDate { matching } => {
                             if self.config.show_up_to_date || dep.workspace {
                                 parts.push(format!("✓ {matching}"));
                             }
+
                             tooltip.push(format!("{matching} is the latest release"));
                         }
                         Status::Outdated { matching, latest } => {
@@ -189,9 +202,11 @@ impl Snapshot {
                     Some(Lookup::Pending) | None => {}
                 }
             }
+
             if parts.is_empty() {
                 continue;
             }
+
             out.push(InlayHint {
                 position: pos,
                 label: InlayHintLabel::String(parts.join(" · ")),
@@ -282,30 +297,38 @@ impl Snapshot {
             let Ok((target, file)) = self.effective(dep) else {
                 continue;
             };
+
             let (Some(req), Some(req_span), Some(uri)) = (&target.req, &target.req_span, &file.uri)
             else {
                 continue;
             };
+
             if !target.is_crates_io() {
                 continue;
             }
+
             let Some(Lookup::Found(info)) = registry.peek(&target.package) else {
                 continue;
             };
+
             let Status::Outdated { latest, .. } = info.status(req) else {
                 continue;
             };
+
             let new_req = bump_req(req, &latest);
+
             let where_ = if dep.workspace {
                 " in the workspace root"
             } else {
                 ""
             };
+
             let line = self.file.index.line_of(dep.anchor) as u32;
             let key_line = dep
                 .key_span
                 .as_ref()
                 .map_or(line, |s| self.file.index.line_of(s.start) as u32);
+
             updates.push(Update {
                 title: format!("Update `{}` to {new_req}{where_}", dep.key),
                 uri: uri.clone(),
@@ -321,13 +344,16 @@ impl Snapshot {
 
         let mut actions: Vec<CodeActionOrCommand> = updates
             .iter()
-            .filter(|u| u.in_range)
-            .map(|u| {
+            .filter(|update| update.in_range)
+            .map(|update| {
                 CodeActionOrCommand::CodeAction(CodeAction {
-                    title: u.title.clone(),
+                    title: update.title.clone(),
                     kind: Some(CodeActionKind::QUICKFIX),
                     edit: Some(WorkspaceEdit {
-                        changes: Some(HashMap::from([(u.uri.clone(), vec![u.edit.clone()])])),
+                        changes: Some(HashMap::from([(
+                            update.uri.clone(),
+                            vec![update.edit.clone()],
+                        )])),
                         ..Default::default()
                     }),
                     is_preferred: Some(true),
@@ -338,11 +364,11 @@ impl Snapshot {
 
         if updates.len() > 1 {
             let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
-            for u in updates {
-                let list = changes.entry(u.uri).or_default();
+            for update in updates {
+                let list = changes.entry(update.uri).or_default();
                 // Several members of one dep inheriting the same entry give the same edit.
-                if !list.iter().any(|e| e.range == u.edit.range) {
-                    list.push(u.edit);
+                if !list.iter().any(|e| e.range == update.edit.range) {
+                    list.push(update.edit);
                 }
             }
             let n: usize = changes.values().map(Vec::len).sum();
