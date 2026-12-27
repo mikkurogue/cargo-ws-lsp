@@ -19,3 +19,9 @@ jobs:
       - run: cargo test --locked
       - name: Check shell scripts
         run: sh -n install.sh && sh -n scripts/release-notes.sh
+      - name: Check PowerShell script
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; exit 1 }

@@ -37,11 +37,16 @@ jobs:
           - name: linux-aarch64
             os: ubuntu-24.04-arm
             targets: aarch64-unknown-linux-musl
-          # macOS runners are scarce: one job builds both architectures
-          # (Apple's toolchain cross-compiles x86_64 on Apple silicon).
+          # macOS runners often sit in the queue for ages, so macOS is
+          # cross-compiled on Linux: zig as the linker, Apple's SDK for the
+          # Security/CoreFoundation frameworks (used for system certificates).
           - name: macos
-            os: macos-latest
+            os: ubuntu-latest
             targets: aarch64-apple-darwin,x86_64-apple-darwin
+            zigbuild: true
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     env:
@@ -51,15 +56,52 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
+
       - name: Install musl tools
         if: contains(matrix.targets, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Build
+
+      - name: Install zig
+        if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Install cargo-zigbuild
+        if: matrix.zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Install the macOS SDK
+        if: matrix.zigbuild
+        env:
+          SDK_URL: https://github.com/joseluisq/macosx-sdks/releases/download/15.5/MacOSX15.5.sdk.tar.xz
+          SDK_SHA256: c15cf0f3f17d714d1aa5a642da8e118db53d79429eb015771ba816aa7c6c1cbd
         run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sdk.tar.xz" "$SDK_URL"
+          echo "$SDK_SHA256  $RUNNER_TEMP/sdk.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/sdk.tar.xz" -C "$RUNNER_TEMP"
+          echo "SDKROOT=$RUNNER_TEMP/MacOSX15.5.sdk" >> "$GITHUB_ENV"
+
+      - name: Build
+        if: runner.os != 'Windows'
+        env:
+          # Otherwise the binaries require the SDK's macOS version (15).
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          build=build
+          [ "${{ matrix.zigbuild }}" = true ] && build=zigbuild
           for target in $(echo "$TARGETS" | tr ',' ' '); do
-            cargo build --release --locked --target "$target"
+            cargo "$build" --release --locked --target "$target"
           done
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        env:
+          # aws-lc ships prebuilt assembly, so NASM isn't needed.
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+        run: cargo build --release --locked --target $env:TARGETS
+
       - name: Package and checksum
+        if: runner.os != 'Windows'
         run: |
           mkdir dist
           for target in $(echo "$TARGETS" | tr ',' ' '); do
@@ -67,6 +109,17 @@ jobs:
             tar -czf "dist/$name" -C "target/$target/release" cargo-ws-lsp
             (cd dist && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
           done
+      - name: Package and checksum (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          $name = "cargo-ws-lsp-$env:TARGETS.zip"
+          Compress-Archive -Path "target/$env:TARGETS/release/cargo-ws-lsp.exe" -DestinationPath "dist/$name"
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$name").Hash.ToLower()
+          # Same format as shasum, so the release job can check every file alike.
+          [IO.File]::WriteAllText("$PWD/dist/$name.sha256", "$hash  $name`n")
+          Get-Content "dist/$name.sha256"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

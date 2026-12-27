@@ -143,6 +143,7 @@ draw_bar() {
 case "$(uname -s)" in
     Linux) os="unknown-linux-musl" ;;
     Darwin) os="apple-darwin" ;;
+    MINGW* | MSYS* | CYGWIN*) err "on Windows, use PowerShell: irm https://raw.githubusercontent.com/$REPO/master/install.ps1 | iex" ;;
     *) err "unsupported OS $(uname -s); build from source: cargo install --git https://github.com/$REPO" ;;
 esac
 case "$(uname -m)" in

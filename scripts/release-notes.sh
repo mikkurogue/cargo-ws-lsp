@@ -47,6 +47,12 @@ cat <<EOF
 curl -fsSL https://raw.githubusercontent.com/$repo/master/install.sh | sh -s -- --version $tag
 \`\`\`
 
+Windows (PowerShell):
+
+\`\`\`powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/$repo/master/install.ps1))) -Version $tag
+\`\`\`
+
 The installer checks the archive against its \`.sha256\` before installing. All
 checksums are in \`SHA256SUMS\`.
 
