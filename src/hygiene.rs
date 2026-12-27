@@ -40,6 +40,10 @@ fn shadows(dep: &Dep, workspace_dep: &Dep) -> bool {
         && dep.package == workspace_dep.package
 }
 
+fn inherits(dep: &Dep, workspace_dep: &Dep) -> bool {
+    dep.kind != DepKind::Workspace && dep.workspace && dep.key == workspace_dep.key
+}
+
 fn usages<'a>(root: &'a File, member_files: &'a [(String, File)]) -> Vec<Usage<'a>> {
     root.manifest
         .workspace_deps()
@@ -49,17 +53,21 @@ fn usages<'a>(root: &'a File, member_files: &'a [(String, File)]) -> Vec<Usage<'
                 inherited: Vec::new(),
                 declared: Vec::new(),
             };
+
             for (name, member) in member_files {
-                for dep in &member.manifest.deps {
-                    if dep.kind != DepKind::Workspace
-                        && dep.workspace
-                        && dep.key == workspace_dep.key
-                    {
-                        usage.inherited.push((name, dep));
-                    } else if shadows(dep, workspace_dep) {
-                        usage.declared.push((name, dep));
-                    }
-                }
+                let deps = &member.manifest.deps;
+
+                usage.inherited.extend(
+                    deps.iter()
+                        .filter(|dep| inherits(dep, workspace_dep))
+                        .map(|dep| (name.as_str(), dep)),
+                );
+
+                usage.declared.extend(
+                    deps.iter()
+                        .filter(|dep| shadows(dep, workspace_dep))
+                        .map(|dep| (name.as_str(), dep)),
+                );
             }
             usage
         })
@@ -79,12 +87,16 @@ fn names(list: &[(&str, &Dep)]) -> String {
 /// Only for two or more members: with one, the member is the right place.
 fn shared_features(usage: &Usage) -> Vec<String> {
     let members: BTreeSet<&str> = usage.inherited.iter().map(|(name, _)| *name).collect();
+
     if members.len() < 2 {
         return vec![];
     }
+
     let mut common: Option<BTreeSet<&str>> = None;
+
     for (_, dep) in &usage.inherited {
         let features: BTreeSet<&str> = dep.features.iter().map(|(f, _)| f.as_str()).collect();
+
         common = Some(match common {
             None => features,
             Some(common) => common.intersection(&features).copied().collect(),
@@ -96,6 +108,7 @@ fn shared_features(usage: &Usage) -> Vec<String> {
         .iter()
         .map(|(f, _)| f.as_str())
         .collect();
+
     common
         .unwrap_or_default()
         .into_iter()
@@ -118,14 +131,18 @@ fn diagnostic(range: Range, severity: DiagnosticSeverity, message: String) -> Di
 pub fn diagnostics(snap: &Snapshot, read: impl Fn(&Path) -> Option<String>) -> Vec<Diagnostic> {
     let mut out = member_diagnostics(snap);
     let file = &snap.file;
+
     if !file.manifest.is_workspace || snap.members.is_none() {
         return out;
     }
+
     let member_files = members::member_files(snap, read);
+
     for usage in usages(file, &member_files) {
         let Some(span) = &usage.workspace_dep.key_span else {
             continue;
         };
+
         let range = file.range(span.clone(), snap.enc);
         let key = &usage.workspace_dep.key;
 
@@ -159,12 +176,14 @@ pub fn diagnostics(snap: &Snapshot, read: impl Fn(&Path) -> Option<String>) -> V
         }
 
         let features = shared_features(&usage);
+
         if !features.is_empty() {
             let list = features
                 .iter()
                 .map(|f| format!("`{f}`"))
                 .collect::<Vec<_>>()
                 .join(", ");
+
             out.push(diagnostic(
                 range,
                 DiagnosticSeverity::INFORMATION,
@@ -176,6 +195,7 @@ pub fn diagnostics(snap: &Snapshot, read: impl Fn(&Path) -> Option<String>) -> V
             ));
         }
     }
+
     out
 }
 
@@ -185,21 +205,27 @@ fn member_diagnostics(snap: &Snapshot) -> Vec<Diagnostic> {
     let Some(root) = snap.root() else {
         return vec![];
     };
+
     let file = &snap.file;
+
     file.manifest
         .deps
         .iter()
         .filter_map(|dep| {
             let workspace_dep = root.manifest.workspace_dep(&dep.key)?;
+
             if !shadows(dep, workspace_dep) {
                 return None;
             }
+
             let span = dep.key_span.clone()?;
+
             let version = workspace_dep
                 .req
                 .as_deref()
                 .map(|req| format!(" (`{req}`)"))
                 .unwrap_or_default();
+
             Some(diagnostic(
                 file.range(span, snap.enc),
                 DiagnosticSeverity::WARNING,
@@ -221,15 +247,18 @@ pub fn code_actions(
     read: impl Fn(&Path) -> Option<String>,
 ) -> Vec<CodeActionOrCommand> {
     let file = &snap.file;
+
     let Some(uri) = &file.uri else {
         return vec![];
     };
+
     let on_range = |dep: &Dep| {
         dep.key_span.as_ref().is_some_and(|span| {
             let line = file.index.line_of(span.start) as u32;
             range.start.line <= line && line <= range.end.line
         })
     };
+
     let action = |title: String, edit: TextEdit, preferred: bool| {
         CodeActionOrCommand::CodeAction(CodeAction {
             title,
@@ -244,21 +273,26 @@ pub fn code_actions(
     };
 
     let mut actions = Vec::new();
+
     if let Some(root) = snap.root() {
         for dep in file.manifest.deps.iter().filter(|dep| on_range(dep)) {
             let Some(workspace_dep) = root.manifest.workspace_dep(&dep.key) else {
                 continue;
             };
+
             if !shadows(dep, workspace_dep) {
                 continue;
             }
+
             let Some(line) = single_line_entry(file, dep) else {
                 continue;
             };
+
             let edit = TextEdit {
                 range: members::line_range(file, line, snap.enc),
                 new_text: inherited_entry(snap, dep),
             };
+
             actions.push(action(
                 format!("Inherit `{}` from the workspace", dep.key),
                 edit,
@@ -269,14 +303,18 @@ pub fn code_actions(
 
     if file.manifest.is_workspace && snap.members.is_some() {
         let member_files = members::member_files(snap, read);
+
         for usage in usages(file, &member_files) {
             let dep = usage.workspace_dep;
+
             if !on_range(dep) || !usage.inherited.is_empty() || !usage.declared.is_empty() {
                 continue;
             }
+
             let Some(line) = single_line_entry(file, dep) else {
                 continue;
             };
+
             // The whole line, newline included.
             let start = file.index.line_start(line);
             let end = (file.index.line_end(&file.text, line) + 1).min(file.text.len());
@@ -284,10 +322,18 @@ pub fn code_actions(
                 range: file.range(start..end, snap.enc),
                 new_text: String::new(),
             };
+
             actions.push(action(format!("Remove unused `{}`", dep.key), edit, true));
         }
     }
+
     actions
+}
+
+/// Checks to see if the entry is balanced for all the {  } and [  ] pairs for a dependency entry
+fn is_balanced(text: &str) -> bool {
+    text.matches("{").count() == text.matches("}").count()
+        && text.matches("[").count() == text.matches("]").count()
 }
 
 /// The line of `dep`, if the whole entry is on it: `tokio = "1"` or
@@ -298,8 +344,8 @@ fn single_line_entry(file: &File, dep: &Dep) -> Option<usize> {
     let text = file.index.line_text(&file.text, line);
     let lines: Vec<&str> = file.text.lines().collect();
     let (section, _) = manifest::section_at(&lines, line);
-    let balanced = text.matches('{').count() == text.matches('}').count()
-        && text.matches('[').count() == text.matches(']').count();
+    let balanced = is_balanced(text);
+
     (matches!(section, Section::Deps(_))
         && manifest::leading_key(text) == Some(&dep.key)
         && balanced)
@@ -310,6 +356,7 @@ fn single_line_entry(file: &File, dep: &Dep) -> Option<usize> {
 /// top of the workspace definition: `features` and `optional`.
 fn inherited_entry(snap: &Snapshot, dep: &Dep) -> String {
     let mut extra = Vec::new();
+
     if !dep.features.is_empty() {
         let features = dep
             .features
@@ -317,11 +364,14 @@ fn inherited_entry(snap: &Snapshot, dep: &Dep) -> String {
             .map(|(f, _)| format!("\"{f}\""))
             .collect::<Vec<_>>()
             .join(", ");
+
         extra.push(format!("features = [{features}]"));
     }
+
     if dep.optional {
         extra.push("optional = true".into());
     }
+
     if extra.is_empty() {
         members::inherit_entry(snap, &dep.key)
     } else {
