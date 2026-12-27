@@ -2,6 +2,8 @@ mod analysis;
 mod completion;
 mod docs;
 mod features;
+mod git;
+mod hygiene;
 mod manifest;
 mod members;
 mod registry;

@@ -11,6 +11,7 @@ A language server for `Cargo.toml`, built for Cargo workspaces.
   - Inheritable `[package]` keys (`edition.workspace = true`).
   - Versions.
   - Features, marked as default or optional-dep.
+  - `branch`, `tag` and `rev` of git deps (via `git ls-remote`, cached for 15 minutes).
   - Section headers, and paths in `members`.
 - **Feature checks**: a feature the resolved version doesn't define gets a warning,
   with a "did you mean `derive`?" quick fix.
@@ -18,10 +19,17 @@ A language server for `Cargo.toml`, built for Cargo workspaces.
   - A crate inside the workspace that isn't a member gets an error, with fixes to
     add it to `members` or `exclude`.
   - `members` entries that match no crate get a warning.
+- **Workspace dependency hygiene**
+  - In the root: a workspace dep no member uses (with a "Remove" fix), one that
+    members declare themselves instead of inheriting, and features every
+    inheriting member enables that could move into the workspace entry.
+  - In a member: a dep that's also in `[workspace.dependencies]`, with an
+    "Inherit from the workspace" fix that keeps its `features` and `optional`.
 - **Code actions**
   - Update an outdated requirement, one dep or all of them.
   - On a `[workspace.dependencies]` entry: "Add `tokio` to `<member>`", once per
-    member that doesn't have it.
+    member that doesn't have it. Members that aren't open are written on disk
+    directly, so there's no buffer to save.
 - **Hover**: versions and links for a dependency, docs for manifest keys.
 
 Version data comes from the crates.io sparse index, cached for 15 minutes.

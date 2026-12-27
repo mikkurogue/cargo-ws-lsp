@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use tower_lsp_server::ls_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, DiagnosticSeverity, Range,
-    TextEdit, Uri, WorkspaceEdit,
+    CodeAction, CodeActionKind, CodeActionOrCommand, Command, Diagnostic, DiagnosticSeverity,
+    Range, TextEdit, Uri, WorkspaceEdit,
 };
 
 use crate::analysis::{File, Snapshot};
@@ -103,44 +103,30 @@ pub fn code_actions(snap: &Snapshot) -> Vec<CodeActionOrCommand> {
     actions
 }
 
-/// In the root, on a `[workspace.dependencies]` entry: "Add `tokio` to
-/// `depot`" for every member whose `[dependencies]` doesn't have it yet.
-/// `read` returns a manifest's text, open buffers first.
-pub fn add_to_member_actions(
+/// The command that adds a dependency to a manifest on disk, for members that
+/// are not open in the editor (so there is no unsaved buffer to deal with).
+pub const ADD_DEPENDENCY: &str = "cargo-ws-lsp.addDependency";
+
+/// Every member manifest, sorted by package name. The root package (if any)
+/// is the root file itself. `read` returns a manifest's text, open buffers
+/// first.
+pub fn member_files(
     snap: &Snapshot,
-    range: Range,
     read: impl Fn(&Path) -> Option<String>,
-) -> Vec<CodeActionOrCommand> {
-    let file = &snap.file;
-    let (Some(members), Some(root_dir)) = (&snap.members, file.dir()) else {
+) -> Vec<(String, File)> {
+    let (Some(members), Some(root)) = (&snap.members, snap.root()) else {
         return vec![];
     };
-    if !file.manifest.is_workspace {
+    let Some(root_dir) = root.dir() else {
         return vec![];
-    }
-    let deps: Vec<&Dep> = file
-        .manifest
-        .workspace_deps()
-        .filter(|d| {
-            d.key_span.as_ref().is_some_and(|s| {
-                let line = file.index.line_of(s.start) as u32;
-                range.start.line <= line && line <= range.end.line
-            })
-        })
-        .collect();
-    if deps.is_empty() {
-        return vec![];
-    }
-
-    // Member manifests, sorted by package name. The root package (if any)
-    // is this very file.
+    };
     let root_canonical = root_dir.canonicalize().unwrap_or(root_dir.to_path_buf());
-    let mut targets: Vec<(String, File)> = members
+    let mut files: Vec<(String, File)> = members
         .dirs
         .iter()
         .filter_map(|dir| {
             let member = if *dir == root_canonical {
-                File::new(file.uri.clone(), file.path.clone(), file.text.clone())
+                File::new(root.uri.clone(), root.path.clone(), root.text.clone())
             } else {
                 let path = dir.join("Cargo.toml");
                 let text = read(&path)?;
@@ -154,48 +140,140 @@ pub fn add_to_member_actions(
             Some((name, member))
         })
         .collect();
-    targets.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
+}
+
+/// In the root, on a `[workspace.dependencies]` entry: "Add `tokio` to
+/// `depot`" for every member whose `[dependencies]` doesn't have it yet.
+///
+/// A member that is open in the editor (`is_open`) gets a normal edit, so its
+/// buffer stays the source of truth. Any other member is written on disk in
+/// the background, through the [`ADD_DEPENDENCY`] command.
+pub fn add_to_member_actions(
+    snap: &Snapshot,
+    range: Range,
+    read: impl Fn(&Path) -> Option<String>,
+    is_open: impl Fn(&Path) -> bool,
+) -> Vec<CodeActionOrCommand> {
+    let file = &snap.file;
+    if !file.manifest.is_workspace {
+        return vec![];
+    }
+    let deps: Vec<&Dep> = file
+        .manifest
+        .workspace_deps()
+        .filter(|dep| {
+            dep.key_span.as_ref().is_some_and(|span| {
+                let line = file.index.line_of(span.start) as u32;
+                range.start.line <= line && line <= range.end.line
+            })
+        })
+        .collect();
+    if deps.is_empty() {
+        return vec![];
+    }
+    let targets = member_files(snap, read);
 
     let mut actions = Vec::new();
     for dep in deps {
-        let entry = if snap.config.inline_workspace_deps {
-            format!("{} = {{ workspace = true }}", dep.key)
-        } else {
-            format!("{}.workspace = true", dep.key)
-        };
+        let entry = inherit_entry(snap, &dep.key);
         for (name, member) in &targets {
             let has_it = member
                 .manifest
                 .deps
                 .iter()
-                .any(|d| d.kind == DepKind::Normal && d.key == dep.key);
-            let Some(uri) = member.uri.clone().filter(|_| !has_it) else {
+                .any(|existing| existing.kind == DepKind::Normal && existing.key == dep.key);
+            if has_it {
                 continue;
-            };
-            let edit = insert_dependency(member, &entry, snap.enc);
-            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                title: format!("Add `{}` to `{name}`", dep.key),
-                kind: Some(CodeActionKind::REFACTOR),
-                edit: Some(WorkspaceEdit {
-                    changes: Some(HashMap::from([(uri, vec![edit])])),
+            }
+            let title = format!("Add `{}` to `{name}`", dep.key);
+            let in_editor = member.path.as_deref().is_none_or(&is_open);
+            let action = if in_editor {
+                let Some(uri) = member.uri.clone() else {
+                    continue;
+                };
+                CodeAction {
+                    title,
+                    kind: Some(CodeActionKind::REFACTOR),
+                    edit: Some(WorkspaceEdit {
+                        changes: Some(HashMap::from([(
+                            uri,
+                            vec![insert_dependency(member, &entry, snap.enc)],
+                        )])),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }));
+                }
+            } else {
+                let Some(path) = &member.path else {
+                    continue;
+                };
+                CodeAction {
+                    title: title.clone(),
+                    kind: Some(CodeActionKind::REFACTOR),
+                    command: Some(Command {
+                        title,
+                        command: ADD_DEPENDENCY.into(),
+                        arguments: Some(vec![serde_json::json!({
+                            "path": path,
+                            "key": dep.key,
+                            "entry": entry,
+                        })]),
+                    }),
+                    ..Default::default()
+                }
+            };
+            actions.push(CodeActionOrCommand::CodeAction(action));
         }
     }
     actions
 }
 
+/// `tokio.workspace = true`, or the inline form if configured.
+pub fn inherit_entry(snap: &Snapshot, key: &str) -> String {
+    if snap.config.inline_workspace_deps {
+        format!("{key} = {{ workspace = true }}")
+    } else {
+        format!("{key}.workspace = true")
+    }
+}
+
+/// Run [`ADD_DEPENDENCY`]: add `entry` to the manifest at `path` on disk,
+/// unless it already has `key` in `[dependencies]`. Returns whether the file
+/// changed.
+pub fn add_dependency_on_disk(path: &Path, key: &str, entry: &str) -> std::io::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    let file = File::new(None, Some(path.to_path_buf()), text.into());
+    let has_it = file
+        .manifest
+        .deps
+        .iter()
+        .any(|existing| existing.kind == DepKind::Normal && existing.key == key);
+    if has_it {
+        return Ok(false);
+    }
+    let (at, insert) = dependency_insertion(&file, entry);
+    let mut out = file.text.to_string();
+    out.insert_str(at, &insert);
+    std::fs::write(path, out)?;
+    Ok(true)
+}
+
 /// An edit adding `entry` as the last line of the `[dependencies]` table,
 /// creating the table at the end of the file if there is none.
 pub fn insert_dependency(file: &File, entry: &str, enc: Encoding) -> TextEdit {
-    let text = &*file.text;
-    let lines: Vec<&str> = text.lines().collect();
-    let insert = |at: usize, new_text: String| TextEdit {
+    let (at, new_text) = dependency_insertion(file, entry);
+    TextEdit {
         range: file.range(at..at, enc),
         new_text,
-    };
+    }
+}
+
+/// Where and what to insert for [`insert_dependency`]: a byte offset and text.
+fn dependency_insertion(file: &File, entry: &str) -> (usize, String) {
+    let text = &*file.text;
+    let lines: Vec<&str> = text.lines().collect();
     let Some(header) = file.header_line(&["dependencies"]) else {
         // One blank line before the new table.
         let sep = if text.is_empty() || text.ends_with("\n\n") {
@@ -205,18 +283,18 @@ pub fn insert_dependency(file: &File, entry: &str, enc: Encoding) -> TextEdit {
         } else {
             "\n\n"
         };
-        return insert(text.len(), format!("{sep}[dependencies]\n{entry}\n"));
+        return (text.len(), format!("{sep}[dependencies]\n{entry}\n"));
     };
     // The last non-blank line before the next header.
     let last = (header + 1..lines.len())
-        .take_while(|&l| manifest::header_of(lines[l]).is_none())
-        .filter(|&l| !lines[l].trim().is_empty())
+        .take_while(|&line| manifest::header_of(lines[line]).is_none())
+        .filter(|&line| !lines[line].trim().is_empty())
         .last()
         .unwrap_or(header);
-    insert(file.index.line_end(text, last), format!("\n{entry}"))
+    (file.index.line_end(text, last), format!("\n{entry}"))
 }
 
-fn line_range(file: &File, line: usize, enc: Encoding) -> Range {
+pub fn line_range(file: &File, line: usize, enc: Encoding) -> Range {
     let start = file.index.line_start(line);
     let end = file.index.line_end(&file.text, line);
     file.range(start..end, enc)

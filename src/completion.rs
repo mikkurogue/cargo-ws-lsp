@@ -10,6 +10,7 @@ use tower_lsp_server::ls_types::{
 
 use crate::analysis::Snapshot;
 use crate::docs;
+use crate::git::{GitRemotes, RefKind};
 use crate::manifest::{self, DepKind, Manifest, Section};
 use crate::registry::{Lookup, Registry};
 use crate::workspace::{self, MemberStatus};
@@ -29,6 +30,13 @@ enum Ctx {
     Features {
         krate: String,
     },
+    /// `branch = "|"`, `tag = "|"` or `rev = "|"` of a git dependency. `url`
+    /// is the `git` value when it is on the same line.
+    GitRefs {
+        field: String,
+        krate: String,
+        url: Option<String>,
+    },
     /// A path in `[workspace]` `members` / `exclude` / `default-members`.
     MemberPaths {
         key: String,
@@ -42,6 +50,7 @@ fn is_word(c: char) -> bool {
 pub async fn complete(
     snap: &Snapshot,
     registry: &Arc<Registry>,
+    git: &GitRemotes,
     pos: Position,
 ) -> Vec<CompletionItem> {
     let file = &snap.file;
@@ -193,6 +202,59 @@ pub async fn complete(
             .map(|d| key_item(d, edit(d.key, format!("{} = ", d.key))))
             .collect(),
 
+        Ctx::GitRefs { field, krate, url } => {
+            // `[dependencies.foo]` tables have `git` on another line.
+            let url = url.or_else(|| {
+                file.manifest
+                    .deps
+                    .iter()
+                    .find(|dep| dep.key == krate)
+                    .and_then(|dep| dep.git.clone())
+            });
+            let Some(url) = url else {
+                return vec![];
+            };
+            let refs = git.refs(&url).await;
+            refs.iter()
+                .filter(|r| match field.as_str() {
+                    "branch" => r.kind == RefKind::Branch,
+                    "tag" => r.kind == RefKind::Tag,
+                    _ => true,
+                })
+                .enumerate()
+                .map(|(i, r)| {
+                    let short = &r.sha[..r.sha.len().min(10)];
+                    let kind = match r.kind {
+                        RefKind::Branch => "branch",
+                        RefKind::Tag => "tag",
+                    };
+                    // `rev` wants the commit; the name is what you search by.
+                    let insert = if field == "rev" {
+                        r.sha.clone()
+                    } else {
+                        r.name.clone()
+                    };
+                    CompletionItem {
+                        label: r.name.clone(),
+                        kind: Some(CompletionItemKind::REFERENCE),
+                        detail: Some(format!("{kind} · {short}")),
+                        label_details: Some(CompletionItemLabelDetails {
+                            detail: None,
+                            description: Some(format!("{kind} {short}")),
+                        }),
+                        filter_text: Some(if field == "rev" {
+                            format!("{} {}", r.name, r.sha)
+                        } else {
+                            r.name.clone()
+                        }),
+                        sort_text: Some(format!("{i:05}")),
+                        text_edit: edit(&r.name, insert),
+                        ..Default::default()
+                    }
+                })
+                .collect()
+        }
+
         Ctx::Versions { krate } => {
             let (package, _) = resolve_crate(snap, &krate);
             let Lookup::Found(info) = registry.get(&package).await else {
@@ -312,6 +374,15 @@ fn detect(section: &Section, before: &str, after: &str, line: &str) -> Option<(C
         let pre = pre.strip_suffix('=')?.trim_end();
         let key_start = pre.rfind(|c: char| !is_word(c)).map_or(0, |i| i + 1);
         let key = &pre[key_start..];
+        if matches!(key, "branch" | "tag" | "rev") {
+            let krate = crate_of_line(section, line)?;
+            let ctx = Ctx::GitRefs {
+                field: key.to_owned(),
+                krate,
+                url: git_url_in(line),
+            };
+            return Some((ctx, start));
+        }
         let krate = if key == "version" {
             crate_of_line(section, line)?
         } else if matches!(section, Section::Deps(_)) && pre.trim_start() == key {
@@ -343,6 +414,28 @@ fn detect(section: &Section, before: &str, after: &str, line: &str) -> Option<(C
         && pre.contains('{')
     {
         return Some((Ctx::DepKeys, word_start));
+    }
+    None
+}
+
+/// The `git = "..."` value on a line, if any.
+fn git_url_in(line: &str) -> Option<String> {
+    let mut from = 0;
+    while let Some(found) = line[from..].find("git") {
+        let at = from + found;
+        from = at + "git".len();
+        let starts_word = line[..at].chars().last().is_none_or(|c| !is_word(c));
+        let value = line[from..]
+            .trim_start()
+            .strip_prefix('=')
+            .map(str::trim_start)
+            .and_then(|v| v.strip_prefix('"'));
+        if starts_word
+            && let Some(value) = value
+            && let Some(end) = value.find('"')
+        {
+            return Some(value[..end].to_owned());
+        }
     }
     None
 }

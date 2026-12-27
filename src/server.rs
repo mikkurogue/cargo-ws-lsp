@@ -12,9 +12,10 @@ use tower_lsp_server::{
         CodeActionParams, CodeActionProviderCapability, CodeActionResponse, CompletionOptions,
         CompletionParams, CompletionResponse, DidChangeConfigurationParams,
         DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-        DidSaveTextDocumentParams, Hover, HoverContents, HoverParams, HoverProviderCapability,
-        InitializeParams, InitializeResult, InlayHint, InlayHintParams, MarkupContent, MarkupKind,
-        OneOf, PositionEncodingKind, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
+        DidSaveTextDocumentParams, ExecuteCommandOptions, ExecuteCommandParams, Hover,
+        HoverContents, HoverParams, HoverProviderCapability, InitializeParams, InitializeResult,
+        InlayHint, InlayHintParams, LSPAny, MarkupContent, MarkupKind, MessageType, OneOf,
+        PositionEncodingKind, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
         TextDocumentSyncKind, Uri,
     },
 };
@@ -22,6 +23,8 @@ use tower_lsp_server::{
 use crate::analysis::{Config, File, Snapshot};
 use crate::completion;
 use crate::features;
+use crate::git::GitRemotes;
+use crate::hygiene;
 use crate::members;
 use crate::registry::Registry;
 use crate::text::Encoding;
@@ -36,6 +39,7 @@ struct Doc {
 pub struct Inner {
     client: Client,
     registry: Arc<Registry>,
+    git: GitRemotes,
     docs: RwLock<HashMap<String, Doc>>,
     enc: RwLock<Encoding>,
     config: RwLock<Config>,
@@ -49,6 +53,7 @@ impl Backend {
         Self(Arc::new(Inner {
             client,
             registry,
+            git: GitRemotes::new(),
             docs: RwLock::new(HashMap::new()),
             enc: RwLock::new(Encoding::Utf16),
             config: RwLock::new(Config::default()),
@@ -70,6 +75,16 @@ impl Inner {
         }
         drop(docs);
         std::fs::read_to_string(path).ok()
+    }
+
+    /// Whether the manifest at `path` is open in the editor.
+    fn is_open(&self, path: &Path) -> bool {
+        let canonical = path.canonicalize().ok();
+        self.docs.read().values().any(|doc| {
+            doc.path.as_deref() == Some(path)
+                || (canonical.is_some()
+                    && doc.path.as_ref().and_then(|p| p.canonicalize().ok()) == canonical)
+        })
     }
 
     fn snapshot(&self, uri: &Uri) -> Option<Snapshot> {
@@ -116,6 +131,7 @@ impl Inner {
             let mut diags = snap.diagnostics(&self.registry);
             diags.extend(members::diagnostics(&snap));
             diags.extend(features::diagnostics(&snap, &self.registry));
+            diags.extend(hygiene::diagnostics(&snap, |path| self.read(path)));
             self.client
                 .publish_diagnostics(uri.clone(), diags, None)
                 .await;
@@ -139,11 +155,13 @@ impl Inner {
             let Some(snap) = this.snapshot(&uri) else {
                 return;
             };
-            let is_root = snap.file.manifest.is_workspace;
+            // Any edit inside a workspace can change what the root reports
+            // (unused or shadowed dependencies), and a root edit changes what
+            // every open member inherits.
+            let in_workspace = snap.root().is_some();
             this.publish(&uri).await;
             let fetched = this.registry.ensure(snap.lookups()).await;
-            if fetched || is_root {
-                // A root edit changes what every open member inherits.
+            if fetched || in_workspace {
                 this.refresh_all().await;
             }
         });
@@ -191,6 +209,10 @@ impl LanguageServer for Backend {
                 }),
                 inlay_hint_provider: Some(OneOf::Left(true)),
                 code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+                execute_command_provider: Some(ExecuteCommandOptions {
+                    commands: vec![members::ADD_DEPENDENCY.into()],
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             server_info: Some(ServerInfo {
@@ -306,7 +328,7 @@ impl LanguageServer for Backend {
         let Some(snap) = self.0.snapshot(&pos.text_document.uri) else {
             return Ok(None);
         };
-        let items = completion::complete(&snap, &self.0.registry, pos.position).await;
+        let items = completion::complete(&snap, &self.0.registry, &self.0.git, pos.position).await;
         Ok(Some(CompletionResponse::Array(items)))
     }
 
@@ -314,10 +336,15 @@ impl LanguageServer for Backend {
         let Some(snap) = self.0.full_snapshot(&params.text_document.uri) else {
             return Ok(None);
         };
+        let read = |path: &Path| self.0.read(path);
         let mut actions = members::code_actions(&snap);
-        actions.extend(members::add_to_member_actions(&snap, params.range, |p| {
-            self.0.read(p)
-        }));
+        actions.extend(hygiene::code_actions(&snap, params.range, read));
+        actions.extend(members::add_to_member_actions(
+            &snap,
+            params.range,
+            read,
+            |path| self.0.is_open(path),
+        ));
         actions.extend(features::code_actions(
             &snap,
             &self.0.registry,
@@ -325,5 +352,35 @@ impl LanguageServer for Backend {
         ));
         actions.extend(snap.code_actions(&self.0.registry, params.range));
         Ok(Some(actions))
+    }
+
+    async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<LSPAny>> {
+        if params.command != members::ADD_DEPENDENCY {
+            return Ok(None);
+        }
+        let arg = params.arguments.first();
+        let field = |name: &str| arg.and_then(|a| a.get(name)).and_then(|v| v.as_str());
+        let (Some(path), Some(key), Some(entry)) = (field("path"), field("key"), field("entry"))
+        else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(path);
+        let (kind, message) = match members::add_dependency_on_disk(&path, key, entry) {
+            Ok(true) => (
+                MessageType::INFO,
+                format!("Added `{key}` to {}", path.display()),
+            ),
+            Ok(false) => (
+                MessageType::INFO,
+                format!("{} already has `{key}`", path.display()),
+            ),
+            Err(err) => (
+                MessageType::ERROR,
+                format!("Could not add `{key}` to {}: {err}", path.display()),
+            ),
+        };
+        self.0.client.show_message(kind, message).await;
+        self.0.refresh_all().await;
+        Ok(None)
     }
 }

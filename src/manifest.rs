@@ -45,6 +45,8 @@ pub struct Dep {
     pub registry: Option<String>,
     /// `features = [...]` entries, with the spans of their string literals.
     pub features: Vec<(String, Option<Range<usize>>)>,
+    /// `optional = true`
+    pub optional: bool,
 }
 
 impl Dep {
@@ -199,6 +201,7 @@ fn collect_deps(table: &dyn TableLike, kind: DepKind, out: &mut Vec<Dep>) {
             git: None,
             registry: None,
             features: Vec::new(),
+            optional: false,
         };
         if let Some(s) = item.as_str() {
             dep.req = Some(s.to_owned());
@@ -219,6 +222,7 @@ fn collect_deps(table: &dyn TableLike, kind: DepKind, out: &mut Vec<Dep>) {
             dep.path = str_field("path");
             dep.git = str_field("git");
             dep.registry = str_field("registry");
+            dep.optional = t.get("optional").and_then(Item::as_bool) == Some(true);
             if let Some(w) = t.get("workspace") {
                 dep.workspace = w.as_bool() == Some(true);
                 if dep.workspace && dep.req_span.is_none() {
