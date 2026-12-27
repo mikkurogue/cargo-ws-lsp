@@ -69,6 +69,7 @@ async fn ls_remote(url: &str) -> Option<Vec<GitRef>> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
+
     let output = tokio::time::timeout(TIMEOUT, child).await.ok()?.ok()?;
     output
         .status
