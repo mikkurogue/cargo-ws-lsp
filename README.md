@@ -72,10 +72,6 @@ It runs fine next to taplo, which handles formatting and syntax errors.
 Options can also be sent at runtime with `workspace/didChangeConfiguration`, under
 a `cargo-ws-lsp` key.
 
-## Development
-
-`cargo test` runs the tests. Code layout:
-
 ## Limitations
 
 - Only crates.io is queried. `git` and alternate-registry deps get no version hints.
